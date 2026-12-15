@@ -1,4 +1,4 @@
-import CryptoKit
+import CommonCrypto
 import SwiftUI
 
 /// Shown only the first time the app is opened after it is installed.
@@ -72,7 +72,11 @@ struct PasswordView: View {
 
     private func hash(_ password: String) -> String {
         let data = Data((Self.salt + password).utf8)
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        data.withUnsafeBytes { ptr in
+            _ = CC_SHA256(ptr.baseAddress, CC_LONG(data.count), &digest)
+        }
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     static var isUnlocked: Bool { UserDefaults.standard.bool(forKey: "unlocked") }
