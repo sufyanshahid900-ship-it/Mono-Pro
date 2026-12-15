@@ -1,9 +1,0 @@
-name: Diag Linux
-on:
-  workflow_dispatch:
-  push:
-jobs:
-  hello:
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "linux-runner-works"
