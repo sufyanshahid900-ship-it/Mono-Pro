@@ -18,6 +18,10 @@ targets:
         UILaunchScreen: {}
         UIBackgroundModes:
           - audio
+          - location
+        NSLocationWhenInUseUsageDescription: Location is used only to keep reloading running while the app is in the background.
+        NSLocationAlwaysAndWhenInUseUsageDescription: Location is used only to keep reloading running while the app is in the background.
+        NSLocationAlwaysUsageDescription: Location is used only to keep reloading running while the app is in the background.
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UIUserInterfaceStyle: Dark
