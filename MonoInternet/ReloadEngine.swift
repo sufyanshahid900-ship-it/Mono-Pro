@@ -44,6 +44,20 @@ final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate {
     private var strictRules: WKContentRuleList?  // app in background: also images, styles, fonts
     private var keepAlive: AVAudioPlayer?
 
+    // In the background the WKWebView's content process is suspended by iOS, so the
+    // page stops reloading even though the app itself is kept awake by the silent
+    // audio. We keep the reloading going with URLSession instead, which runs inside
+    // the app's own (awake) process.
+    private var bgTask: URLSessionDataTask?
+    private lazy var fetchSession: URLSession = {
+        let c = URLSessionConfiguration.ephemeral          // nothing cached/stored (incognito)
+        c.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        c.urlCache = nil
+        c.timeoutIntervalForRequest = deadAfter
+        c.timeoutIntervalForResource = deadAfter
+        return URLSession(configuration: c)
+    }()
+
     // Desktop browser identity (desktop Safari on a Mac).
     private let desktopUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
@@ -90,14 +104,25 @@ final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate {
         status = .idle
         reloadTimer?.invalidate(); reloadTimer = nil
         watchTimer?.invalidate(); watchTimer = nil
+        bgTask?.cancel(); bgTask = nil
         closeWebView()
         UIApplication.shared.isIdleTimerDisabled = false
         stopKeepAlive()
     }
 
     func setPageVisible(_ visible: Bool) {
+        let was = pageVisible
         pageVisible = visible
         applyRules()
+        guard running, visible != was else { return }
+        lastSuccessAt = Date()                      // fresh grace period on every switch
+        if visible {
+            bgTask?.cancel(); bgTask = nil          // foreground again: show the real page
+            beginLoad()
+            if let wv = webView { wv.load(URLRequest(url: URL(string: currentURL)!)) }
+        } else {
+            performBackgroundFetch()                // background: keep reloading via URLSession
+        }
     }
 
     // MARK: - Timers
@@ -115,6 +140,8 @@ final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate {
 
     private func reloadTick() {
         guard running else { return }
+        // In the background use URLSession; on screen use the real WKWebView.
+        guard pageVisible else { performBackgroundFetch(); return }
         checkCurrentLoad()
         guard let wv = webView else { return }
         beginLoad()
@@ -123,6 +150,45 @@ final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate {
         } else {
             wv.load(URLRequest(url: URL(string: currentURL)!))
         }
+    }
+
+    // MARK: - Background reloading (URLSession)
+
+    /// Fetches the current url over the network while the app is in the background.
+    /// Drives the same green / yellow / red status and the same "switch url on error"
+    /// rule as the on-screen page does.
+    private func performBackgroundFetch() {
+        guard running, !pageVisible, let url = URL(string: currentURL) else { return }
+        loadStartedAt = Date()
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        req.setValue(desktopMode ? desktopUserAgent : mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        bgTask?.cancel()
+        bgTask = fetchSession.dataTask(with: req) { [weak self] _, response, error in
+            DispatchQueue.main.async {
+                guard let self = self, self.running, !self.pageVisible else { return }
+                let now = Date()
+                if let e = error as NSError?,
+                   !(e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled) {
+                    self.backgroundFailed()
+                } else if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+                    self.backgroundFailed()
+                } else {
+                    self.lastSuccessAt = now
+                    self.status = now.timeIntervalSince(self.loadStartedAt) <= self.slowAfter ? .good : .slow
+                }
+            }
+        }
+        bgTask?.resume()
+    }
+
+    /// Background error: go red and switch to the OTHER url, same as the page does.
+    private func backgroundFailed() {
+        status = .error
+        lastNewPageAt = Date()
+        lastSuccessAt = Date()
+        urlIndex = (urlIndex + 1) % Self.urls.count
+        currentURL = Self.urls[urlIndex]           // next tick fetches the other url
     }
 
     // MARK: - Status
@@ -134,6 +200,7 @@ final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     private func checkCurrentLoad() {
+        guard pageVisible else { return }           // background status is driven by URLSession
         guard running, !loadResponded, !loadFailed else { return }
         let now = Date()
         if now.timeIntervalSince(lastSuccessAt) >= deadAfter {
@@ -262,9 +329,24 @@ final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate {
         } catch {
             keepAlive = nil
         }
+        // If a call or another app interrupts the silent audio, resume it so the
+        // app keeps its background time (otherwise reloading would stop).
+        NotificationCenter.default.removeObserver(self, name: AVAudioSession.interruptionNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(audioInterrupted(_:)),
+                                               name: AVAudioSession.interruptionNotification, object: nil)
+    }
+
+    @objc private func audioInterrupted(_ note: Notification) {
+        guard running,
+              let info = note.userInfo,
+              let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        keepAlive?.play()
     }
 
     private func stopKeepAlive() {
+        NotificationCenter.default.removeObserver(self, name: AVAudioSession.interruptionNotification, object: nil)
         keepAlive?.stop()
         keepAlive = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
