@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import CoreLocation
 import Foundation
 import UIKit
 import WebKit
@@ -7,7 +8,7 @@ import WebKit
 /// Owns the browser page and keeps reloading it, with the same rules as the Android app:
 /// green / yellow / red status, a new private page on every error, and switching
 /// between the two URLs only when an error happens.
-final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate {
+final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate, CLLocationManagerDelegate {
 
     static let urls = [
         "https://www.speedtest.net/",
@@ -43,6 +44,12 @@ final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate {
     private var lightRules: WKContentRuleList?   // app open: block scripts, video, audio
     private var strictRules: WKContentRuleList?  // app in background: also images, styles, fonts
     private var keepAlive: AVAudioPlayer?
+
+    // Second background pillar (works on a free Apple ID): continuous low-accuracy
+    // location updates. iOS keeps the app running to deliver them, which keeps the
+    // reloading alive even if the audio session is interrupted. No special
+    // entitlement is needed — only the "location" background mode + permission.
+    private let locationManager = CLLocationManager()
 
     // In the background the WKWebView's content process is suspended by iOS, so the
     // page stops reloading even though the app itself is kept awake by the silent
@@ -334,7 +341,44 @@ final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate {
         NotificationCenter.default.removeObserver(self, name: AVAudioSession.interruptionNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(audioInterrupted(_:)),
                                                name: AVAudioSession.interruptionNotification, object: nil)
+        startLocationKeepAlive()
     }
+
+    /// Continuous low-accuracy location updates keep the app alive in the background
+    /// on a free Apple ID. We never read the location — it is only a keep-alive.
+    private func startLocationKeepAlive() {
+        locationManager.delegate = self
+        locationManager.desiredAccuracy = kCLLocationAccuracyThreeKilometers   // low accuracy = less battery
+        locationManager.distanceFilter = kCLDistanceFilterNone
+        locationManager.pausesLocationUpdatesAutomatically = false
+        // Ask for permission; background updates are enabled once we are authorized.
+        let status = locationManager.authorizationStatus
+        if status == .notDetermined {
+            locationManager.requestAlwaysAuthorization()
+        } else {
+            beginLocationUpdates()
+        }
+    }
+
+    private func beginLocationUpdates() {
+        let status = locationManager.authorizationStatus
+        guard status == .authorizedAlways || status == .authorizedWhenInUse else { return }
+        locationManager.allowsBackgroundLocationUpdates = true     // needs the "location" background mode
+        if #available(iOS 11.0, *) { locationManager.showsBackgroundLocationIndicator = true }
+        locationManager.startUpdatingLocation()
+    }
+
+    private func stopLocationKeepAlive() {
+        locationManager.stopUpdatingLocation()
+        locationManager.allowsBackgroundLocationUpdates = false
+    }
+
+    // CLLocationManagerDelegate
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if running { beginLocationUpdates() }
+    }
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) { /* keep-alive only */ }
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) { /* ignored */ }
 
     @objc private func audioInterrupted(_ note: Notification) {
         guard running,
@@ -350,6 +394,7 @@ final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate {
         keepAlive?.stop()
         keepAlive = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        stopLocationKeepAlive()
     }
 
     /// One second of silence as a WAV file (8 kHz, 16-bit, mono).
