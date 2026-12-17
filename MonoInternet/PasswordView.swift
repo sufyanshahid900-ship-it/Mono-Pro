@@ -1,19 +1,16 @@
-import CommonCrypto
 import SwiftUI
 
 /// Shown only the first time the app is opened after it is installed.
-/// The password itself is not stored — only a salted SHA-256 hash is compared,
-/// so it cannot be read out of the app.
+/// The password is never stored (not even as a hash). It is "correct" only when it
+/// decrypts the app's encrypted config (the URLs). So the password and the URLs are
+/// both protected: without the right password nothing can be decrypted or opened.
 struct PasswordView: View {
     var onUnlock: () -> Void
-
-    private static let salt = "MonoLock::v1::7bQ2::"
-    private static let expected =
-        "5cac9fcf11618c30cd6c1a3f00252cd5b8b8bd9b71ddceecb6ff539de45d2d3d"
 
     @State private var entry = ""
     @State private var message = ""
     @State private var locked = false
+    @State private var attempts = 0
 
     var body: some View {
         ZStack {
@@ -44,7 +41,7 @@ struct PasswordView: View {
                 }
 
                 Button(action: check) {
-                    Text("UNLOCK")
+                    Text(locked ? "PLEASE WAIT…" : "UNLOCK")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(.monoOnAccent)
                         .frame(maxWidth: .infinity, minHeight: 56)
@@ -59,25 +56,17 @@ struct PasswordView: View {
     }
 
     private func check() {
-        if hash(entry) == Self.expected {
-            UserDefaults.standard.set(true, forKey: "unlocked")
+        guard !locked else { return }
+        if Vault.shared.unlock(password: entry) {
             onUnlock()
         } else {
             entry = ""
+            attempts += 1
             message = "Wrong password"
+            // Back off longer the more wrong tries there are (slows brute force).
+            let delay = min(1.0 * Double(attempts), 15.0)
             locked = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { locked = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { locked = false }
         }
     }
-
-    private func hash(_ password: String) -> String {
-        let data = Data((Self.salt + password).utf8)
-        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-        data.withUnsafeBytes { ptr in
-            _ = CC_SHA256(ptr.baseAddress, CC_LONG(data.count), &digest)
-        }
-        return digest.map { String(format: "%02x", $0) }.joined()
-    }
-
-    static var isUnlocked: Bool { UserDefaults.standard.bool(forKey: "unlocked") }
 }

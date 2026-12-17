@@ -25,7 +25,7 @@ struct MonoInternetApp: App {
             .onAppear {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
                     withAnimation(.easeInOut(duration: 0.4)) {
-                        stage = PasswordView.isUnlocked ? .app : .password
+                        stage = Vault.shared.tryAutoUnlock() ? .app : .password
                     }
                 }
             }

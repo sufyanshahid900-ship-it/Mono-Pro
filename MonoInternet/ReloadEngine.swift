@@ -10,16 +10,14 @@ import WebKit
 /// between the two URLs only when an error happens.
 final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate, CLLocationManagerDelegate {
 
-    static let urls = [
-        "https://www.speedtest.net/",
-        "https://www.speedtest.net/about/knowledge/simple-wifi-audit",
-    ]
+    // The URLs are not hard-coded; they are decrypted from the Vault after unlock.
+    private var urls: [String] = []
 
     enum Status { case idle, good, slow, error }
 
     @Published private(set) var running = false
     @Published private(set) var status: Status = .idle
-    @Published private(set) var currentURL = ReloadEngine.urls[0]
+    @Published private(set) var currentURL = ""
     @Published private(set) var progress: Double = 0
     @Published private(set) var webView: WKWebView?
     @Published private(set) var desktopMode: Bool = UserDefaults.standard.object(forKey: "desktop_mode") as? Bool ?? true
@@ -91,15 +89,17 @@ final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate, CLLo
 
     func start(intervalSeconds: Int) {
         guard !running else { return }
+        urls = Vault.shared.urls                    // decrypted config; empty if not unlocked
+        guard !urls.isEmpty, let first = URL(string: urls[0]) else { return }
         interval = TimeInterval(max(1, min(100, intervalSeconds)))
         running = true
         status = .slow
-        urlIndex = 0                               // every START begins with www.speedtest.net
-        currentURL = Self.urls[0]
+        urlIndex = 0                               // every START begins with the first url
+        currentURL = urls[0]
         lastSuccessAt = Date()
         createWebView()
         beginLoad()
-        webView?.load(URLRequest(url: URL(string: currentURL)!))
+        webView?.load(URLRequest(url: first))
         scheduleReloadTimer()
         watchTimer = makeTimer(every: 0.5) { [weak self] in self?.checkCurrentLoad() }
         UIApplication.shared.isIdleTimerDisabled = true   // keep the screen on while running
@@ -194,8 +194,8 @@ final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate, CLLo
         status = .error
         lastNewPageAt = Date()
         lastSuccessAt = Date()
-        urlIndex = (urlIndex + 1) % Self.urls.count
-        currentURL = Self.urls[urlIndex]           // next tick fetches the other url
+        urlIndex = (urlIndex + 1) % urls.count
+        currentURL = urls[urlIndex]           // next tick fetches the other url
     }
 
     // MARK: - Status
@@ -286,8 +286,8 @@ final class ReloadEngine: NSObject, ObservableObject, WKNavigationDelegate, CLLo
         }
         lastNewPageAt = Date()
         lastSuccessAt = Date()                     // give the new page time to answer
-        urlIndex = (urlIndex + 1) % Self.urls.count
-        currentURL = Self.urls[urlIndex]
+        urlIndex = (urlIndex + 1) % urls.count
+        currentURL = urls[urlIndex]
         closeWebView()
         createWebView()
         beginLoad()
